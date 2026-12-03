@@ -24,9 +24,10 @@ export function uploadAuth({ folder, mimeType, maxBytes, isPrivateFile, extensio
   const uploadFields = {
     filename: fileName,
     folder,
-    isPrivateFile,
-    useUniqueFileName: false,
-    overwriteFile: false,
+    // Upload API fields arrive as multipart strings, so the JWT must use the same representation.
+    isPrivateFile: String(isPrivateFile),
+    useUniqueFileName: "false",
+    overwriteFile: "false",
     checks,
   }
   const now = Math.floor(Date.now() / 1000)
