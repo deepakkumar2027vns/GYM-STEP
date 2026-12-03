@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useRef, useState, useTransition } from "react"
-import { ImageKitAbortError, upload } from "@imagekit/next"
 import { getUploadAuth } from "@/app/actions/media"
 import type { ActionResult } from "@/components/action-form"
 import { cn } from "@/lib/utils"
@@ -18,6 +17,53 @@ type Props = {
   onUpload: (filePath: string) => Promise<ActionResult> | void
   className?: string
   children: React.ReactNode
+}
+
+type UploadAuth = Awaited<ReturnType<typeof getUploadAuth>>
+
+function uploadToImageKit(file: File, auth: UploadAuth, signal: AbortSignal, onProgress: (progress: number) => void) {
+  return new Promise<string>((resolve, reject) => {
+    if (signal.aborted) return reject(new DOMException("Upload aborted", "AbortError"))
+
+    const body = new FormData()
+    body.append("file", file, auth.fileName)
+    body.set("fileName", auth.fileName)
+    body.set("folder", auth.folder)
+    body.set("isPrivateFile", String(auth.isPrivateFile))
+    body.set("useUniqueFileName", String(auth.useUniqueFileName))
+    body.set("overwriteFile", String(auth.overwriteFile))
+    body.set("checks", auth.checks)
+    body.set("token", auth.token)
+
+    const request = new XMLHttpRequest()
+    const abort = () => request.abort()
+    signal.addEventListener("abort", abort, { once: true })
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress((event.loaded / event.total) * 100)
+    }
+    request.onload = () => {
+      let response: { filePath?: string; message?: string }
+      try {
+        response = JSON.parse(request.responseText)
+      } catch {
+        reject(new Error("File upload returned an invalid response"))
+        return
+      }
+
+      if (request.status < 200 || request.status >= 300) {
+        reject(new Error(response.message || "File upload failed. Try again."))
+      } else if (typeof response.filePath !== "string") {
+        reject(new Error("File upload returned no path"))
+      } else {
+        resolve(response.filePath)
+      }
+    }
+    request.onerror = () => reject(new Error("Upload failed. Check your connection and try again."))
+    request.onabort = () => reject(new DOMException("Upload aborted", "AbortError"))
+    request.onloadend = () => signal.removeEventListener("abort", abort)
+    request.open("POST", "https://upload.imagekit.io/api/v2/files/upload")
+    request.send(body)
+  })
 }
 
 // A file picker (the children are its clickable face) that uploads straight from the browser to ImageKit
@@ -40,21 +86,18 @@ export function Uploader({ accept, maxBytes, folder, private: isPrivateFile = fa
     setProgress(0)
     aborter.current = new AbortController()
     try {
-      const { filePath } = await upload({
-        ...(await getUploadAuth()),
-        file,
-        fileName: file.name,
-        folder,
-        isPrivateFile,
-        abortSignal: aborter.current.signal,
-        onProgress: (e) => setProgress((e.loaded / e.total) * 100),
-      })
+      const auth = await getUploadAuth(folder, file.type, file.size)
+      if (auth.isPrivateFile !== isPrivateFile) throw new Error("Upload settings don't match this destination")
+      const filePath = await uploadToImageKit(file, auth, aborter.current.signal, setProgress)
+      if (!filePath.startsWith(`${auth.folder}/`)) throw new Error("File upload returned an invalid path")
       startSaving(async () => {
-        const result = await onUpload(filePath!)
+        const result = await onUpload(filePath)
         if (result?.error) setError(result.error)
       })
     } catch (e) {
-      if (!(e instanceof ImageKitAbortError)) setError("Upload failed. Try again.")
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        setError(e instanceof Error ? e.message : "Upload failed. Try again.")
+      }
     } finally {
       setProgress(undefined)
     }

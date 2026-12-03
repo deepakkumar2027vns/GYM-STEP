@@ -1,14 +1,44 @@
 import "server-only"
-import { createHmac } from "node:crypto"
-import { getUploadAuthParams } from "@imagekit/next/server"
+import { createHmac, randomUUID } from "node:crypto"
 
 // Server-only: holds the private key, which signs uploads and private-file URLs
 const privateKey = process.env.IMAGEKIT_PRIVATE_KEY!
 const publicKey = process.env.IMAGEKIT_PUBLIC_KEY!
 const endpoint = (process.env.NEXT_PUBLIC_IMAGEKIT_URL_ENDPOINT ?? "").replace(/\/$/, "")
 
-// One browser upload: token, expire and signature (valid 30 min) plus the public key upload() needs
-export const uploadAuth = () => ({ ...getUploadAuthParams({ privateKey, publicKey }), publicKey })
+type UploadAuthOptions = {
+  folder: string
+  mimeType: string
+  maxBytes: number
+  isPrivateFile: boolean
+  extension: string
+}
+
+// ImageKit Upload API v2 signs the upload fields into a short-lived JWT. Keep the filename,
+// destination, visibility, overwrite behavior, and file checks fixed by the server.
+export function uploadAuth({ folder, mimeType, maxBytes, isPrivateFile, extension }: UploadAuthOptions) {
+  if (!privateKey || !publicKey) throw new Error("ImageKit uploads are not configured on this deployment")
+
+  const fileName = `${randomUUID()}.${extension}`
+  const checks = `"file.mime" IN [${JSON.stringify(mimeType)}] AND "file.size" <= ${maxBytes}`
+  const uploadFields = {
+    filename: fileName,
+    folder,
+    isPrivateFile,
+    useUniqueFileName: false,
+    overwriteFile: false,
+    checks,
+  }
+  const now = Math.floor(Date.now() / 1000)
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+  const signingInput = [
+    encode({ alg: "HS256", typ: "JWT", kid: publicKey }),
+    encode({ ...uploadFields, iat: now, exp: now + 30 * 60 }),
+  ].join(".")
+  const token = `${signingInput}.${createHmac("sha256", privateKey).update(signingInput).digest("base64url")}`
+
+  return { token, fileName, folder, isPrivateFile, useUniqueFileName: false, overwriteFile: false, checks }
+}
 
 // A stored file's URL, percent-encoded the same way the video player builds its URLs
 export const fileUrl = (path: string) => new URL(endpoint + path).href
