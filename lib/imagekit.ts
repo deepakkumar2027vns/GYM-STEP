@@ -22,7 +22,8 @@ export function uploadAuth({ folder, mimeType, maxBytes, isPrivateFile, extensio
   const fileName = `${randomUUID()}.${extension}`
   const checks = `"file.mime" IN [${JSON.stringify(mimeType)}] AND "file.size" <= ${maxBytes}`
   const uploadFields = {
-    filename: fileName,
+    // Upload API V2 uses the multipart field name `fileName` (camelCase) in the JWT too.
+    fileName,
     folder,
     // Upload API fields arrive as multipart strings, so the JWT must use the same representation.
     isPrivateFile: String(isPrivateFile),
